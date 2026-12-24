@@ -1,8 +1,12 @@
-import { Card } from '@/shared/components/ui/card';
-
+import { env } from '@/shared/config/env';
 export const AboutPage = () => (
-  <Card>
-    <h2 className='mb-2 text-lg font-medium'>About AIRAL</h2>
-    <p className='text-sm text-muted-foreground'>AIRAL visualizes observed and predicted air-quality trends for research and policy support in Albania. Metrics are indicative and should be interpreted with domain context.</p>
-  </Card>
+  <section className="panel">
+    <h1>About AIRAL</h1>
+    <p>AIRAL displays air quality observations and forecasts for stations in Albania.</p>
+    <p>
+      {env.mock
+        ? 'Demo mode simulates every reading and forecast. Scores illustrate the calculation only.'
+        : 'HTTP mode uses the configured service. It supports historical predictions at fixed leads.'}
+    </p>
+  </section>
 );

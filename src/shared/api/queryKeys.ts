@@ -1,19 +1,23 @@
-export const queryKeys = {
-  cities: ['cities'] as const,
-  stations: (cityId: string) => ['stations', cityId] as const,
-  metrics: ['metrics'] as const,
-  observations: (cityId: string, stationId: string | undefined, from: string, to: string, metrics: string[]) =>
-    ['observations', cityId, stationId ?? 'none', from, to, [...metrics].sort().join(',')] as const,
-  predictions: (
-    cityId: string,
-    stationId: string | undefined,
-    from: string,
-    to: string,
-    metrics: string[],
-    horizonMinutes: number
-  ) =>
-    ['predictions', cityId, stationId ?? 'none', from, to, [...metrics].sort().join(','), horizonMinutes] as const,
-  health: (cityId: string, stationId: string | undefined, from: string, to: string) =>
-    ['health', cityId, stationId ?? 'none', from, to] as const,
-  meta: ['meta'] as const
-};
+import type { DatePreset } from '../utils/date';
+import type { Scope } from '../domain/types';
+
+// An advancing window shares its cache entry. Fixed windows and station contexts never do.
+export const seriesKey = (
+  kind: string,
+  scope: Scope & { cityId: string },
+  preset: DatePreset,
+  fixed?: number,
+  lead?: number,
+  model?: string
+) =>
+  [
+    kind,
+    scope.cityId,
+    scope.stationId,
+    scope.metric,
+    scope.unit,
+    preset,
+    fixed ?? 'rolling',
+    lead,
+    model
+  ] as const;

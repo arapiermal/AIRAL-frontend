@@ -61,7 +61,7 @@ export function observations(raw: unknown, s: WindowScope) {
     const p = result.data;
     if (
       !inside(s, p.timestamp) ||
-      (p.availableAt && p.availableAt > s.to) ||
+      (p.availableAt && (p.availableAt > s.to || p.availableAt < p.timestamp)) ||
       !physical(p.metric, p.value)
     )
       return [];
@@ -87,7 +87,7 @@ export function forecasts(raw: unknown, s: WindowScope, lead: number | null, mod
       return [];
     if (lead === null ? p.timestamp <= s.to : !inside(s, p.timestamp) || p.horizonMinutes !== lead)
       return [];
-    if (model && point.modelVersion !== model) return [];
+    if (model && p.modelVersion && point.modelVersion !== model) return [];
     if (
       p.lower === undefined ||
       p.upper === undefined ||
@@ -99,9 +99,14 @@ export function forecasts(raw: unknown, s: WindowScope, lead: number | null, mod
     }
     return [point];
   });
-  const versions = new Set(points.map((p) => p.modelVersion));
+  // Preserve unversioned legacy history alone. Never merge it into a known model.
+  const selected =
+    model && points.some((p) => p.modelVersion === model)
+      ? points.filter((p) => p.modelVersion === model)
+      : points;
+  const versions = new Set(selected.map((p) => p.modelVersion));
   if (versions.size > 1) throw new Error('Multiple model versions and no selected model');
-  if (lead === null && new Set(points.map((p) => p.generatedAt)).size > 1)
+  if (lead === null && new Set(selected.map((p) => p.generatedAt)).size > 1)
     throw new Error('Mixed issue times');
-  return batch(uniquePredictions(points), input.length);
+  return batch(uniquePredictions(selected), input.length);
 }

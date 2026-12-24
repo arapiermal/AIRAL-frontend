@@ -1,16 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { queryKeys } from '@/shared/api/queryKeys';
-
-describe('queryKeys', () => {
-  it('sorts metrics for stable keys', () => {
-    expect(queryKeys.observations('tirana', 'tirana-central', 'a', 'b', ['pm10', 'pm25'])).toEqual(
-      queryKeys.observations('tirana', 'tirana-central', 'a', 'b', ['pm25', 'pm10'])
-    );
-  });
-
-  it('includes station id in keys', () => {
-    expect(queryKeys.observations('tirana', 'tirana-central', 'a', 'b', ['pm25'])).not.toEqual(
-      queryKeys.observations('tirana', 'elbasan-central', 'a', 'b', ['pm25'])
-    );
-  });
+import { it, expect } from 'vitest';
+import { seriesKey } from './queryKeys';
+it('separates stations, leads and fixed snapshots', () => {
+  const s = { cityId: 'tirana', stationId: 'one', metric: 'pm25', unit: 'µg/m³' };
+  const key = seriesKey('history', s, '24h', undefined, 60);
+  expect(key).not.toEqual(seriesKey('history', { ...s, stationId: 'two' }, '24h', undefined, 60));
+  expect(key).not.toEqual(seriesKey('history', s, '24h', 0, 60));
+  expect(key).not.toEqual(seriesKey('history', s, '24h', undefined, 180));
 });

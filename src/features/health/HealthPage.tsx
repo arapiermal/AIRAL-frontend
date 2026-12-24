@@ -1,35 +1,55 @@
-import { useAppState } from '@/app/providers';
-import { Card } from '@/shared/components/ui/card';
-import { useHealthQuery, useMetaQuery } from '@/shared/hooks/useAirQueries';
-import { summarizeHealth } from '@/features/health/healthDomain';
-
-export const HealthPage = () => {
-  const { cityId, stationId, range } = useAppState();
-  const health = useHealthQuery(cityId, stationId, range.from, range.to);
-  const meta = useMetaQuery();
-
-  if (health.isLoading || meta.isLoading) return <p>Loading health...</p>;
-  if (health.error || !health.data || meta.error || !meta.data) return <p>Unable to load health status.</p>;
-
+import { useStation } from '@/app/selection';
+import { useHealth } from '@/shared/hooks/useAirQueries';
+import { RangeControls } from '@/shared/components/Toolbar';
+import { Status } from '@/shared/components/Status';
+import { summarizeHealth } from './healthDomain';
+import { freshness } from '@/shared/utils/date';
+export function HealthPage() {
+  const { meta, local, now } = useStation();
+  const health = useHealth();
+  const snapshot = health.data;
+  const stale =
+    snapshot?.lastSeenAt && freshness(snapshot.lastSeenAt, now, meta.data?.dataCadenceSeconds).stale;
   return (
-    <div className='grid gap-3 md:grid-cols-2'>
-      {summarizeHealth(health.data).map((item) => (
-        <Card key={item.label}>
-          <p className='text-sm text-muted-foreground'>{item.label}</p>
-          <p className='text-2xl font-semibold'>{item.value}</p>
-        </Card>
-      ))}
-      <Card className='md:col-span-2'>
-        <p className='text-sm'>Data freshness: {new Date(health.data.lastSeenAt).toLocaleString()}</p>
-      </Card>
-      <Card className='md:col-span-2'>
-        <h3 className='mb-2 font-medium'>Meta</h3>
-        <p className='text-sm'>App version: {meta.data.appVersion}</p>
-        <p className='text-sm'>Schema version: {meta.data.schemaVersion}</p>
-        <p className='text-sm'>Model version: {meta.data.modelVersion}</p>
-        <p className='text-sm'>Cadence: {meta.data.dataCadenceSeconds}s</p>
-        <p className='text-sm'>Environment: {meta.data.environment}</p>
-      </Card>
-    </div>
+    <>
+      <section className="panel">
+        <div className="panel-heading">
+          <h2>Station report</h2>
+          <RangeControls health />
+        </div>
+        <Status query={health} name="station report" />
+        {snapshot && (
+          <>
+            <div className="stats">
+              {summarizeHealth(snapshot).map((s) => (
+                <div key={s.label}>
+                  {s.label}
+                  <b>{s.value}</b>
+                </div>
+              ))}
+            </div>
+            <p>Last seen · {snapshot.lastSeenAt ? local.detailed(snapshot.lastSeenAt) : 'No samples'}</p>
+            <p>Retrieved · {local.detailed(snapshot.retrieved)}</p>
+            {(stale || !snapshot.lastSeenAt) && (
+              <p className="notice">
+                {stale ? 'Stale station report. ' : ''}
+                <button onClick={() => void health.refetch()}>Retry</button>
+              </p>
+            )}
+          </>
+        )}
+      </section>
+      {meta.data && (
+        <section className="panel">
+          <h2>Service metadata</h2>
+          <p>
+            {meta.data.environment} · {meta.data.appVersion} · Schema {meta.data.schemaVersion}
+          </p>
+          <p>
+            Model {meta.data.modelVersion} · Sampling cadence {meta.data.dataCadenceSeconds}s
+          </p>
+        </section>
+      )}
+    </>
   );
-};
+}

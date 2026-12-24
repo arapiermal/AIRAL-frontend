@@ -80,3 +80,15 @@ it('adapts scoped legacy wire fields, preserving offsets as instants and rejecti
   expect(data.rows.map((p) => p.timestamp)).toEqual([iso(0), iso(hour)]);
   expect(data.excluded).toBe(4);
 });
+it('shows legacy history with no version but never attributes its score to a named model', () => {
+  const legacy = {
+    timestamp: iso(hour),
+    metric: 'pm25',
+    value: 3,
+    horizonMinutes: 60,
+    generatedAt: iso(0)
+  };
+  const batch = forecasts([legacy], { ...scope, from: iso(0), to: iso(hour) }, 60, 'm');
+  expect(batch.rows).toHaveLength(1);
+  expect(evaluate([obs(1, 0)], batch.rows, scope).matched).toBe(0);
+});

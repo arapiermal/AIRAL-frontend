@@ -114,7 +114,7 @@ export const getMockObservations = (
   metrics: string[],
   cityId: string,
   stationId: string,
-  now = Date.now()
+  now: number
 ) => {
   const end = Math.min(Date.parse(to), now);
   if (!getMockStations(cityId).some((s) => s.id === stationId)) return [];
@@ -174,7 +174,7 @@ export const getMockPredictions = (
   lead: number,
   cityId: string,
   stationId: string,
-  now = Date.now()
+  now: number
 ) =>
   getMockStations(cityId).some((s) => s.id === stationId)
     ? samples(Date.parse(from), Math.min(Date.parse(to), now)).flatMap((t) =>

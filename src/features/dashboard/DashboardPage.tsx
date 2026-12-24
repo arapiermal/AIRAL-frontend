@@ -1,280 +1,293 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useAppState } from '@/app/providers';
-import {
-  useCitiesQuery,
-  useMetricsQuery,
-  useObservationsQuery,
-  usePredictionsQuery,
-  useStationsQuery
-} from '@/shared/hooks/useAirQueries';
-import { Card } from '@/shared/components/ui/card';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/shared/components/ui/select';
-import { TimeSeriesChart } from '@/shared/components/TimeSeriesChart';
+import { useState } from 'react';
+import { Activity, ChartNoAxesCombined, ChevronDown, Clock3, Map, TrendingUp } from 'lucide-react';
+import { useStation } from '@/app/selection';
+import { useForward, useReadings } from '@/shared/hooks/useAirQueries';
+import { SeriesStatus, Status } from '@/shared/components/Status';
+import { RangeControls } from '@/shared/components/Toolbar';
 import { MapPanel } from '@/shared/components/MapPanel';
-import { computeAQI } from '@/shared/utils/aqi';
-import { alignResiduals, computeMae, computeMape } from '@/shared/compute/evaluation';
-import { buildMetricCatalog, hasMetricsForSet, metricsBySet, recommendedGroups } from '@/shared/domain/metricCatalog';
-import { createRealtimeClient, type RealtimeEvent } from '@/shared/realtime/client';
+import { EChartsAdapter } from '@/shared/chart/EChartsAdapter';
 import { env } from '@/shared/config/env';
-import type { City, ObservationPoint, PredictionPoint } from '@/shared/domain/types';
+import { evaluate } from '@/shared/compute/evaluation';
+import { freshness } from '@/shared/utils/date';
+import type { PredictionPoint } from '@/shared/domain/types';
+import { Skyline } from './Skyline';
 
-const presets = ['24h', '72h', '7d'] as const;
-
-export const DashboardPage = () => {
-  const { cityId, setCityId, stationId, setStationId, range, setRangePreset } = useAppState();
-  const [horizon, setHorizon] = useState(60);
-  const [selectedMetric, setSelectedMetric] = useState('pm25');
-  const [realtimeStatus, setRealtimeStatus] = useState('disabled');
-  const [lastRealtimeEvent, setLastRealtimeEvent] = useState<RealtimeEvent | null>(null);
-
-  const cities = useCitiesQuery();
-  const stationsQuery = useStationsQuery(cityId);
-  const metricDefs = useMetricsQuery();
-
-  const catalog = useMemo(() => buildMetricCatalog(metricDefs.data ?? []), [metricDefs.data]);
-  const allMetrics = useMemo(() => catalog.map((metric) => metric.key), [catalog]);
-
-  useEffect(() => {
-    if (!catalog.length) return;
-    if (!catalog.some((metric) => metric.key === selectedMetric)) {
-      setSelectedMetric(catalog[0].key);
-    }
-  }, [catalog, selectedMetric]);
-
-  useEffect(() => {
-    const stations = stationsQuery.data ?? [];
-    if (!stations.length) {
-      if (stationId) setStationId(undefined);
-      return;
-    }
-    if (!stationId || !stations.some((station) => station.id === stationId)) {
-      setStationId(stations.find((station) => station.isDefault)?.id ?? stations[0].id);
-    }
-  }, [stationId, setStationId, stationsQuery.data]);
-
-  const observations = useObservationsQuery({
-    cityId,
-    stationId,
-    from: range.from,
-    to: range.to,
-    metrics: allMetrics
-  });
-  const predictions = usePredictionsQuery({
-    cityId,
-    stationId,
-    from: range.from,
-    to: range.to,
-    metrics: [selectedMetric],
-    horizon
-  });
-
-  useEffect(() => {
-    const client = createRealtimeClient();
-    client.connect();
-    setRealtimeStatus(client.status);
-    const unsubObs = client.subscribe('observation.new', (event) => {
-      setLastRealtimeEvent(event);
-      setRealtimeStatus(client.status);
-    });
-    const unsubPred = client.subscribe('prediction.new', (event) => {
-      setLastRealtimeEvent(event);
-      setRealtimeStatus(client.status);
-    });
-
-    return () => {
-      unsubObs();
-      unsubPred();
-      client.disconnect();
-      setRealtimeStatus(client.status);
-    };
-  }, []);
-
-  const selectedMetricDef = catalog.find((metric) => metric.key === selectedMetric);
-  const observationPoints = observations.data ?? [];
-  const predictionPoints = predictions.data ?? [];
-  const filteredObserved = observationPoints.filter((point: ObservationPoint) => point.metric === selectedMetric);
-  const filteredPredicted = predictionPoints.filter((point: PredictionPoint) => point.metric === selectedMetric);
-  const latestValue = filteredObserved.at(-1)?.value;
-
-  const mainSeries = [
-    {
-      name: `Observed ${selectedMetricDef?.label ?? selectedMetric}`,
-      data: filteredObserved.map((point) => [point.timestamp, point.value] as [string, number])
-    },
-    {
-      name: `Predicted ${selectedMetricDef?.label ?? selectedMetric}`,
-      data: filteredPredicted.map((point) => [point.timestamp, point.value] as [string, number]),
-      areaBand: {
-        lower: filteredPredicted
-          .filter((point) => point.lower !== undefined)
-          .map((point) => [point.timestamp, point.lower!] as [string, number]),
-        upper: filteredPredicted
-          .filter((point) => point.upper !== undefined)
-          .map((point) => [point.timestamp, point.upper!] as [string, number])
-      }
-    }
-  ];
-
-  const residuals = alignResiduals(observationPoints, predictionPoints, selectedMetric);
-  const residualSeries = [
-    {
-      name: `${selectedMetricDef?.label ?? selectedMetric} residual`,
-      data: residuals.map((point) => [point.timestamp, point.residual] as [string, number])
-    }
-  ];
-
-  const availableMetrics = [...new Set(observationPoints.map((point) => point.metric))];
-
-  if (cities.isLoading || metricDefs.isLoading || stationsQuery.isLoading) return <p>Loading dashboard...</p>;
-  if (cities.error || metricDefs.error || stationsQuery.error || !selectedMetricDef)
-    return <p>Failed loading dashboard metadata.</p>;
-
+function ForecastStrip({ points }: { points: PredictionPoint[] }) {
+  const { local } = useStation();
+  const values = points.map((p) => p.value);
+  const min = Math.min(...values),
+    span = Math.max(1, Math.max(...values) - min);
+  const y = (v: number) => 42 - ((v - min) / span) * 31;
+  const width = points.length * 100;
+  const line = values.map((v, i) => 50 + i * 100 + ',' + y(v)).join(' ');
   return (
-    <div className='space-y-4'>
-      <div className='grid gap-3 md:grid-cols-5'>
-        <Card>
-          <p className='text-xs text-muted-foreground'>City</p>
-          <Select value={cityId} onValueChange={setCityId}>
-            <SelectTrigger>
-              <SelectValue placeholder='Select city' />
-            </SelectTrigger>
-            <SelectContent>
-              {cities.data!.map((city: City) => (
-                <SelectItem key={city.id} value={city.id}>
-                  {city.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Card>
-        {stationsQuery.data && stationsQuery.data.length > 0 && stationId ? (
-          <Card>
-            <p className='text-xs text-muted-foreground'>Station</p>
-            <Select value={stationId} onValueChange={setStationId}>
-              <SelectTrigger>
-                <SelectValue placeholder='Select station' />
-              </SelectTrigger>
-              <SelectContent>
-                {stationsQuery.data.map((station) => (
-                  <SelectItem key={station.id} value={station.id}>
-                    {station.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Card>
-        ) : null}
-        <Card>
-          <p className='text-xs text-muted-foreground'>Metric</p>
-          <Select value={selectedMetric} onValueChange={setSelectedMetric}>
-            <SelectTrigger>
-              <SelectValue placeholder='Select metric' />
-            </SelectTrigger>
-            <SelectContent>
-              {catalog.map((metric) => (
-                <SelectItem key={metric.key} value={metric.key}>
-                  {metric.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Card>
-        <Card>
-          <p className='text-xs text-muted-foreground'>Date Range</p>
-          <div className='mt-2 flex gap-2'>
-            {presets.map((preset) => (
-              <button
-                key={preset}
-                onClick={() => setRangePreset(preset)}
-                className='rounded border px-2 py-1 text-xs'
-              >
-                {preset}
-              </button>
-            ))}
-          </div>
-        </Card>
-        <Card>
-          <p className='text-xs text-muted-foreground'>Forecast Horizon</p>
-          <Select value={String(horizon)} onValueChange={(value: string) => setHorizon(Number(value))}>
-            <SelectTrigger>
-              <SelectValue placeholder='Select horizon' />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='60'>1h</SelectItem>
-              <SelectItem value='180'>3h</SelectItem>
-              <SelectItem value='1440'>24h</SelectItem>
-            </SelectContent>
-          </Select>
-        </Card>
+    <div className="strip">
+      <div>
+        {points.map((p) => (
+          <time key={p.timestamp} title={local.detailed(p.timestamp)}>
+            {local.time(p.timestamp)}
+          </time>
+        ))}
       </div>
-
-      <div className='grid gap-3 md:grid-cols-3'>
-        <Card>
-          <p className='text-xs text-muted-foreground'>{selectedMetricDef.label}</p>
-          <p className='text-2xl font-semibold'>
-            {latestValue ?? '—'} {selectedMetricDef.unit}
-          </p>
-        </Card>
-        {selectedMetric === 'pm25' || selectedMetric === 'pm10' ? (
-          <Card>
-            <p className='text-xs text-muted-foreground'>AQI (estimated)</p>
-            <p className='text-2xl font-semibold'>{computeAQI(latestValue) ?? '—'}</p>
-          </Card>
-        ) : null}
-        <Card>
-          <p className='text-xs text-muted-foreground'>Live Status</p>
-          <p className='text-sm'>{env.realtime ? realtimeStatus : 'Polling every 30s'}</p>
-          <p className='text-xs text-muted-foreground'>
-            Last realtime event:{' '}
-            {lastRealtimeEvent
-              ? `${lastRealtimeEvent.eventName} @ ${new Date(lastRealtimeEvent.timestamp).toLocaleTimeString()}`
-              : '—'}
-          </p>
-        </Card>
+      <svg aria-hidden="true" viewBox={'0 0 ' + width + ' 56'} preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="fade" x2="0" y2="1">
+            <stop stopColor="#9573fa" stopOpacity=".26" />
+            <stop offset="1" stopColor="#9573fa" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <polygon points={'50,56 ' + line + ' ' + (width - 50) + ',56'} fill="url(#fade)" />
+        <polyline
+          points={line}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          vectorEffect="non-scaling-stroke"
+          strokeLinejoin="round"
+        />
+      </svg>
+      <div>
+        {points.map((p) => (
+          <b key={p.timestamp}>
+            <i style={{ top: y(p.value) - 56 + 'px' }} />
+            {p.value.toFixed(1)}
+          </b>
+        ))}
       </div>
-
-      <TimeSeriesChart title={`Observed vs Predicted - ${selectedMetricDef.label}`} series={mainSeries} />
-
-      {recommendedGroups.map((group) =>
-        hasMetricsForSet(catalog, group.set, availableMetrics) ? (
-          <Card key={group.set}>
-            <h3 className='mb-3 font-medium'>{group.title} Panel</h3>
-            <p className='text-sm text-muted-foreground'>
-              Available metrics: {metricsBySet(catalog, group.set).filter((entry) => availableMetrics.includes(entry.key)).map((entry) => entry.label).join(', ')}
-            </p>
-          </Card>
-        ) : null
-      )}
-
-      <Card>
-        <h3 className='mb-3 font-medium'>Model Evaluation</h3>
-        {filteredPredicted.length === 0 ? (
-          <p className='text-sm text-muted-foreground'>
-            No predictions available for the selected metric and horizon. Try another metric or shorter horizon.
-          </p>
-        ) : (
-          <>
-            <div className='mb-3 grid gap-3 md:grid-cols-2'>
-              <Card>
-                <p className='text-xs text-muted-foreground'>MAE</p>
-                <p className='text-xl font-semibold'>{computeMae(residuals) ?? '—'}</p>
-              </Card>
-              <Card>
-                <p className='text-xs text-muted-foreground'>MAPE</p>
-                <p className='text-xl font-semibold'>{computeMape(residuals) ?? '—'}%</p>
-              </Card>
-            </div>
-            <TimeSeriesChart title={`Residuals - ${selectedMetricDef.label}`} series={residualSeries} />
-          </>
-        )}
-      </Card>
-
-      <MapPanel
-        cities={cities.data!}
-        stations={stationsQuery.data ?? []}
-        selectedCityId={cityId}
-        selectedStationId={stationId}
-      />
     </div>
   );
-};
+}
+export function DashboardPage() {
+  const { city, station, metric, local, now, meta, lead, fixed, preset } = useStation();
+  const { obs, history } = useReadings();
+  const forward = useForward();
+  const observed = (obs.data?.rows ?? []).filter((p) => p.quality === 'good');
+  const past = history.data?.rows ?? [];
+  const latest = observed.at(-1);
+  const cadence = meta.data?.dataCadenceSeconds;
+  const age = latest && freshness(latest.timestamp, now, cadence);
+  const future = (forward.data?.rows ?? []).filter((p) => Date.parse(p.timestamp) > now);
+  const issue = future[0]?.generatedAt;
+  const model = past[0]?.modelVersion ?? meta.data?.modelVersion ?? 'Unspecified';
+  const stats = evaluate(observed, past, {
+    stationId: station.id,
+    metric: metric.key,
+    unit: metric.unit,
+    lead,
+    model,
+    now
+  });
+  const [expanded, setExpanded] = useState(false);
+  const excluded = history.data?.excluded ?? 0;
+  const chartKey = JSON.stringify([city.id, station.id, metric.key, preset, fixed, lead]);
+  const hidden = (obs.data?.rows.length ?? 0) - observed.length;
+  const hasBounds = [...past, ...future].some((p) => p.lower !== undefined && p.upper !== undefined);
+  return (
+    <>
+      <div className="summary-grid">
+        <section className="panel latest">
+          <Skyline />
+          <div className="panel-heading">
+            <h2>
+              <Activity size={19} />
+              {fixed === undefined ? 'Latest' : 'Last'} {metric.label}
+            </h2>
+            {age && (
+              <span className={age.stale ? 'age late' : 'age'}>
+                <i />
+                {age.stale ? 'Stale · ' : ''}
+                {age.age}
+              </span>
+            )}
+          </div>
+          {latest && (
+            <>
+              <div className="number">
+                {latest.value.toFixed(1)} <span>{metric.unit}</span>
+              </div>
+              <p className="timestamp">
+                <Clock3 size={15} />
+                <time title={local.detailed(latest.timestamp)}>
+                  {local.stamp(latest.timestamp)}
+                </time> · {city.name}
+              </p>
+              <p className="small">
+                {metric.averagingMinutes ? metric.averagingMinutes + ' min average' : ''}
+                {metric.averagingMinutes && cadence ? ' · ' : ''}
+                {cadence
+                  ? 'Samples every ' + (cadence % 60 === 0 ? cadence / 60 + ' min' : cadence + 's')
+                  : 'Cadence unknown'}
+              </p>
+            </>
+          )}
+          <Status query={obs} name="usable observations" empty={!latest} />
+          {age?.stale && (
+            <button className="retry" onClick={() => void obs.refetch()}>
+              Retry observations
+            </button>
+          )}
+        </section>
+        <section className="panel outlook">
+          <div className="panel-heading">
+            <h2>
+              <TrendingUp size={20} />
+              Forecast{issue ? ' · Next 6 hours' : ''}
+            </h2>
+            {issue && (
+              <span className="small" title={local.detailed(issue)}>
+                Issued {local.time(issue)}
+              </span>
+            )}
+          </div>
+          {fixed !== undefined ? (
+            <p>Resume the rolling window to see the latest forward run.</p>
+          ) : !env.mock ? (
+            <p>The HTTP API provides fixed-lead history only. A forward run is unavailable.</p>
+          ) : (
+            <>
+              <Status query={forward} name="forward forecasts" empty={!issue} />
+              {issue && freshness(issue, now, cadence).stale && (
+                <p className="notice">
+                  Stale run. <button onClick={() => void forward.refetch()}>Retry</button>
+                </p>
+              )}
+              {issue && (
+                <>
+                  <div className="small">
+                    {metric.label} · {metric.unit}
+                  </div>
+                  <ForecastStrip points={future} />
+                </>
+              )}
+            </>
+          )}
+        </section>
+      </div>
+      <section className="panel trends">
+        <div className="panel-heading">
+          <h2>
+            {metric.label} trends <span className="unit">({metric.unit})</span>
+          </h2>
+          <RangeControls />
+        </div>
+        <div className="legend">
+          {!!observed.length && (
+            <span>
+              <i />
+              Observed
+            </span>
+          )}
+          {!!past.length && (
+            <span>
+              <i className="past" />
+              Historical · {lead / 60}h lead
+            </span>
+          )}
+          {!!future.length && (
+            <span>
+              <i className="future" />
+              Forecast
+            </span>
+          )}
+          {hasBounds && (
+            <span>
+              <i className="band" />
+              Bounds
+            </span>
+          )}
+        </div>
+        <SeriesStatus query={history} name="historical forecasts" rows={past} excluded={excluded} />
+        {(hidden > 0 || !!obs.data?.excluded) && (
+          <p className="notice">
+            {' '}
+            {[
+              hidden
+                ? hidden +
+                  ' flagged or unverified ' +
+                  (hidden === 1 ? 'observation' : 'observations') +
+                  ' hidden'
+                : '',
+              obs.data?.excluded ? obs.data.excluded + ' invalid or duplicate rows' : ''
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        )}
+        {observed.length + past.length + future.length > 0 && (
+          <EChartsAdapter key={chartKey} observed={observed} history={past} future={future} />
+        )}
+        <div className="chart-footer">
+          <span>Local time · {city.timezone}</span>
+          <span>
+            {obs.data && 'Observations retrieved ' + local.detailed(obs.data.retrieved)}
+            {history.data && ' · History ' + local.time(history.data.retrieved)}
+          </span>
+        </div>
+      </section>
+      <details className="panel" onToggle={(e) => setExpanded(e.currentTarget.open)}>
+        <summary>
+          <ChartNoAxesCombined size={19} />
+          Model diagnostics
+          <ChevronDown size={17} />
+        </summary>
+        {expanded && (
+          <div className="detail">
+            <p>
+              {env.mock ? 'Simulated scores for illustration only. ' : ''}
+              {model} · {lead / 60}h lead · {stats.matched} matched · {stats.excluded + excluded}{' '}
+              excluded
+            </p>
+            {model === 'Unspecified' && (
+              <p>Model version unavailable. Historical forecasts are shown without scoring.</p>
+            )}
+            {stats.matched ? (
+              <>
+                <div className="stats">
+                  {Object.entries({
+                    MAE: stats.mae,
+                    RMSE: stats.rmse,
+                    Bias: stats.bias,
+                    MAPE: stats.mape
+                  }).map(
+                    ([key, v]) =>
+                      v !== null && (
+                        <div key={key}>
+                          {key}
+                          <b>
+                            {v.toFixed(2)} {key === 'MAPE' ? '%' : metric.unit}
+                          </b>
+                        </div>
+                      )
+                  )}
+                </div>
+                <p>
+                  Residuals and bias use observed minus predicted.{' '}
+                  {stats.zeroExclusions !== null
+                    ? 'MAPE excludes ' + stats.zeroExclusions + ' zero observations.'
+                    : 'MAPE omitted for this metric.'}
+                </p>
+                <EChartsAdapter
+                  key={chartKey}
+                  observed={[]}
+                  history={[]}
+                  future={[]}
+                  residual={stats.residuals.map((r) => ({ timestamp: r.timestamp, value: r.residual }))}
+                />
+              </>
+            ) : (
+              <p>No matched observations</p>
+            )}
+          </div>
+        )}
+      </details>
+      <details className="panel" id="map">
+        <summary>
+          <Map size={19} />
+          Station map
+          <ChevronDown size={17} />
+        </summary>
+        <MapPanel />
+      </details>
+    </>
+  );
+}
