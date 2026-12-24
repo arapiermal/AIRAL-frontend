@@ -1,77 +1,69 @@
-import { env } from '@/shared/config/env';
-import {
-  citySchema,
-  healthSchema,
-  metaSchema,
-  metricDefinitionSchema,
-  observationSchema,
-  predictionSchema,
-  stationSchema
-} from '@/shared/api/schemas';
+import { env } from '../config/env';
+import { citySchema, healthSchema, metaSchema, metricDefinitionSchema, stationSchema } from './schemas';
 import {
   citiesSeed,
   getMockHealth,
   getMockMeta,
   getMockObservations,
   getMockPredictions,
+  getMockRun,
   getMockStations,
   metricsSeed
-} from '@/shared/api/mockData';
+} from './mockData';
+import { forecasts, observations, type WindowScope } from '../compute/series';
 
-const fetchJson = async <T>(url: string, schema: { parse: (data: unknown) => T }) => {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Request failed: ${response.status}`);
-  return schema.parse(await response.json());
-};
+async function http(path: string, signal: AbortSignal): Promise<unknown> {
+  const response = await fetch(env.apiBaseUrl + '/' + path, { signal });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return response.json();
+}
+export type RequestScope = WindowScope & { cityId: string };
+const params = ({ cityId, stationId, from, to, metric }: RequestScope) =>
+  new URLSearchParams({ cityId, stationId, from, to, metrics: metric });
 
 export const apiClient = {
-  getCities: async () =>
-    env.mock
-      ? citySchema.array().parse(citiesSeed)
-      : fetchJson(`${env.apiBaseUrl}/cities`, citySchema.array()),
-  getStations: async (cityId: string) =>
-    env.mock
-      ? stationSchema.array().parse(getMockStations(cityId))
-      : fetchJson(`${env.apiBaseUrl}/stations?cityId=${cityId}`, stationSchema.array()),
-  getMetrics: async () =>
-    env.mock
-      ? metricDefinitionSchema.array().parse(metricsSeed)
-      : fetchJson(`${env.apiBaseUrl}/metrics`, metricDefinitionSchema.array()),
-  getObservations: async (params: URLSearchParams) => {
-    if (env.mock) {
-      const metrics = params.get('metrics')?.split(',') ?? ['pm25'];
-      return observationSchema.array().parse(
-        getMockObservations(
-          params.get('from')!,
-          params.get('to')!,
-          metrics,
-          params.get('cityId') ?? 'tirana',
-          params.get('stationId') ?? undefined
-        )
-      );
-    }
-    return fetchJson(`${env.apiBaseUrl}/observations?${params.toString()}`, observationSchema.array());
+  cities: async (signal: AbortSignal) =>
+    citySchema.array().parse(env.mock ? citiesSeed : await http('cities', signal)),
+  stations: async (cityId: string, signal: AbortSignal) =>
+    stationSchema
+      .array()
+      .parse(
+        env.mock
+          ? getMockStations(cityId)
+          : await http('stations?' + new URLSearchParams({ cityId }), signal)
+      )
+      .filter((s) => s.cityId === cityId),
+  metrics: async (signal: AbortSignal) =>
+    metricDefinitionSchema.array().parse(env.mock ? metricsSeed : await http('metrics', signal)),
+  meta: async (signal: AbortSignal) =>
+    metaSchema.parse(env.mock ? getMockMeta() : await http('meta', signal)),
+  observations: async (s: RequestScope, signal: AbortSignal) =>
+    observations(
+      env.mock
+        ? getMockObservations(s.from, s.to, [s.metric], s.cityId, s.stationId, Date.parse(s.to))
+        : await http('observations?' + params(s), signal),
+      s
+    ),
+  history: async (s: RequestScope, lead: number, signal: AbortSignal, model?: string) => {
+    const query = params(s);
+    query.set('horizon', String(lead));
+    return forecasts(
+      env.mock
+        ? getMockPredictions(s.from, s.to, [s.metric], lead, s.cityId, s.stationId, Date.parse(s.to))
+        : await http('predictions?' + query, signal),
+      s,
+      lead,
+      model
+    );
   },
-  getPredictions: async (params: URLSearchParams) => {
-    if (env.mock) {
-      const metrics = params.get('metrics')?.split(',') ?? ['pm25'];
-      return predictionSchema.array().parse(
-        getMockPredictions(
-          params.get('from')!,
-          params.get('to')!,
-          metrics,
-          Number(params.get('horizon') ?? 60),
-          params.get('cityId') ?? 'tirana',
-          params.get('stationId') ?? undefined
-        )
-      );
-    }
-    return fetchJson(`${env.apiBaseUrl}/predictions?${params.toString()}`, predictionSchema.array());
+  forward: (s: RequestScope) => {
+    if (!env.mock) throw new Error('No forward run endpoint');
+    return forecasts(getMockRun(Date.parse(s.to), s.stationId, s.metric), s, null);
   },
-  getHealth: async (params: URLSearchParams) =>
-    env.mock
-      ? healthSchema.parse(getMockHealth())
-      : fetchJson(`${env.apiBaseUrl}/health?${params.toString()}`, healthSchema),
-  getMeta: async () =>
-    env.mock ? metaSchema.parse(getMockMeta()) : fetchJson(`${env.apiBaseUrl}/meta`, metaSchema)
+  health: async (s: RequestScope, signal: AbortSignal) =>
+    healthSchema.parse(
+      env.mock
+        ? getMockHealth(s.from, s.to, s.cityId, s.stationId, s.metric)
+        : await http('health?' + params(s), signal)
+    )
 };

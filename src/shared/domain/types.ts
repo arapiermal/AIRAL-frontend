@@ -24,47 +24,32 @@ export type MetricDefinition = {
   label: string;
   unit: string;
   category: MetricCategory;
+  averagingMinutes?: number;
   defaultColor?: string;
 };
 
-export type MetricSetKey = 'CoreAQ' | 'Meteo' | 'Aethalometer';
-
-export type ObservationPoint = {
+export type Scope = { stationId: string; metric: string; unit: string };
+export type ObservationPoint = Scope & {
   timestamp: string;
-  metric: string;
   value: number;
-  quality?: 'good' | 'suspect' | 'bad';
+  quality: 'good' | 'bad' | 'suspect' | 'unknown';
+  availableAt?: string;
   source?: string;
-  stationId?: string;
 };
-
-export type PredictionPoint = {
-  timestamp: string;
-  generatedAt: string;
+export type PredictionPoint = Scope & {
+  timestamp: string; // UTC target
+  generatedAt: string; // UTC issue
   horizonMinutes: number;
-  metric: string;
   value: number;
   lower?: number;
   upper?: number;
-  modelVersion?: string;
-  stationId?: string;
+  modelVersion: string;
 };
-
-export type Alert = {
-  id: string;
-  cityId: string;
-  metric: string;
-  timestamp: string;
-  severity: 'info' | 'warning' | 'critical';
-  message: string;
-  type: 'threshold' | 'anomaly' | 'missing' | 'drift' | string;
-};
-
 export type HealthSnapshot = {
   uptimePct: number;
   missingPct: number;
   outlierCount: number;
-  lastSeenAt: string;
+  lastSeenAt: string | null;
   modelVersion: string;
 };
 

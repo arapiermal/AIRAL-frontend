@@ -1,43 +1,68 @@
-import type { ObservationPoint, PredictionPoint } from '@/shared/domain/types';
+import type { ObservationPoint, PredictionPoint, Scope } from '@/shared/domain/types';
+import { matches, consistent, physical, uniqueObservations, uniquePredictions } from './series';
+import { iso } from '@/shared/utils/date';
+import { z } from 'zod';
 
-export type ResidualPoint = { timestamp: string; observed: number; predicted: number; residual: number };
-
-export const alignResiduals = (
+const instant = z.string().datetime({ offset: true });
+export function evaluate(
   observations: ObservationPoint[],
   predictions: PredictionPoint[],
-  metric: string
-): ResidualPoint[] => {
-  const observedMap = new Map(
-    observations.filter((point) => point.metric === metric).map((point) => [point.timestamp, point.value])
+  s: Scope & { lead: number; model: string; now: number }
+) {
+  const actual = uniqueObservations(
+    observations.filter(
+      (p) =>
+        matches(p, s) &&
+        instant.safeParse(p.timestamp).success &&
+        p.quality === 'good' &&
+        physical(p.metric, p.value) &&
+        (!p.availableAt || Date.parse(p.availableAt) <= s.now)
+    )
   );
-
-  return predictions
-    .filter((point) => point.metric === metric)
-    .flatMap((prediction) => {
-      const observed = observedMap.get(prediction.timestamp);
-      if (observed === undefined) return [];
-      return [
-        {
-          timestamp: prediction.timestamp,
-          observed,
-          predicted: prediction.value,
-          residual: Number((observed - prediction.value).toFixed(4))
-        }
-      ];
-    });
-};
-
-export const computeMae = (residuals: ResidualPoint[]) => {
-  if (!residuals.length) return null;
-  const value = residuals.reduce((acc, point) => acc + Math.abs(point.residual), 0) / residuals.length;
-  return Number(value.toFixed(4));
-};
-
-export const computeMape = (residuals: ResidualPoint[]) => {
-  const nonZeroObserved = residuals.filter((point) => point.observed !== 0);
-  if (!nonZeroObserved.length) return null;
-  const value =
-    nonZeroObserved.reduce((acc, point) => acc + Math.abs(point.residual / point.observed), 0) /
-    nonZeroObserved.length;
-  return Number((value * 100).toFixed(2));
-};
+  const index = new Map(actual.map((p) => [Date.parse(p.timestamp), p.value]));
+  const eligible = predictions.filter(
+    (p) =>
+      matches(p, s) &&
+      p.modelVersion === s.model &&
+      s.model !== 'Unspecified' &&
+      p.horizonMinutes === s.lead &&
+      instant.safeParse(p.timestamp).success &&
+      instant.safeParse(p.generatedAt).success &&
+      consistent(p) &&
+      physical(p.metric, p.value) &&
+      Date.parse(p.timestamp) <= s.now
+  );
+  const residuals = uniquePredictions(
+    eligible.map((p) => ({ ...p, generatedAt: iso(Date.parse(p.generatedAt)) }))
+  ).flatMap((p) => {
+    const observed = index.get(Date.parse(p.timestamp));
+    return observed === undefined
+      ? []
+      : [
+          {
+            timestamp: iso(Date.parse(p.timestamp)),
+            observed,
+            predicted: p.value,
+            residual: observed - p.value
+          }
+        ];
+  });
+  const matched = residuals.length;
+  const mean = (f: (n: number) => number) =>
+    residuals.reduce((sum, r) => sum + f(r.residual), 0) / matched;
+  const ratio = ['pm25', 'pm10', 'wind', 'rh'].includes(s.metric);
+  const nonzero = residuals.filter((r) => r.observed !== 0);
+  return {
+    residuals,
+    matched,
+    excluded: predictions.length - matched,
+    mae: matched ? mean(Math.abs) : null,
+    rmse: matched ? Math.sqrt(mean((n) => n * n)) : null,
+    bias: matched ? mean((n) => n) : null,
+    mape:
+      ratio && nonzero.length
+        ? (100 * nonzero.reduce((sum, r) => sum + Math.abs(r.residual / r.observed), 0)) / nonzero.length
+        : null,
+    zeroExclusions: ratio ? matched - nonzero.length : null
+  };
+}

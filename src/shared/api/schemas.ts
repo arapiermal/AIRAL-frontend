@@ -1,8 +1,14 @@
 import { z } from 'zod';
 
+const instant = z
+  .string()
+  .datetime({ offset: true })
+  .refine((v) => Number.isFinite(Date.parse(v)))
+  .transform((v) => new Date(v).toISOString());
+const id = z.string().trim().min(1);
 export const stationSchema = z.object({
-  id: z.string(),
-  cityId: z.string(),
+  id: id,
+  cityId: id,
   name: z.string(),
   lat: z.number(),
   lon: z.number(),
@@ -10,11 +16,18 @@ export const stationSchema = z.object({
 });
 
 export const citySchema = z.object({
-  id: z.string(),
+  id: id,
   name: z.string(),
   lat: z.number(),
   lon: z.number(),
-  timezone: z.string(),
+  timezone: id.refine((timeZone) => {
+    try {
+      new Intl.DateTimeFormat('en', { timeZone });
+      return true;
+    } catch {
+      return false;
+    }
+  }),
   bounds: z
     .object({ north: z.number(), south: z.number(), east: z.number(), west: z.number() })
     .optional(),
@@ -22,31 +35,35 @@ export const citySchema = z.object({
 });
 
 export const metricDefinitionSchema = z.object({
-  key: z.string(),
+  key: id,
   label: z.string(),
-  unit: z.string(),
+  unit: id,
+  averagingMinutes: z.number().positive().optional(),
   category: z.enum(['pollutant', 'meteo', 'sensor']),
   defaultColor: z.string().optional()
 });
 
 export const observationSchema = z.object({
-  timestamp: z.string().datetime(),
+  timestamp: instant,
   metric: z.string(),
-  value: z.number(),
+  value: z.number().finite(),
+  unit: id.optional(),
+  availableAt: instant.optional(),
   quality: z.enum(['good', 'suspect', 'bad']).optional(),
   source: z.string().optional(),
   stationId: z.string().optional()
 });
 
 export const predictionSchema = z.object({
-  timestamp: z.string().datetime(),
-  generatedAt: z.string().datetime(),
-  horizonMinutes: z.number(),
+  timestamp: instant,
+  generatedAt: instant,
+  horizonMinutes: z.number().int().positive(),
   metric: z.string(),
-  value: z.number(),
+  value: z.number().finite(),
+  unit: id.optional(),
   lower: z.number().optional(),
   upper: z.number().optional(),
-  modelVersion: z.string().optional(),
+  modelVersion: id.optional(),
   stationId: z.string().optional()
 });
 
@@ -54,14 +71,14 @@ export const healthSchema = z.object({
   uptimePct: z.number(),
   missingPct: z.number(),
   outlierCount: z.number(),
-  lastSeenAt: z.string().datetime(),
-  modelVersion: z.string()
+  lastSeenAt: instant.nullable(),
+  modelVersion: id
 });
 
 export const metaSchema = z.object({
   appVersion: z.string(),
   schemaVersion: z.string(),
-  modelVersion: z.string(),
-  dataCadenceSeconds: z.number(),
+  modelVersion: id,
+  dataCadenceSeconds: z.number().int().positive(),
   environment: z.string()
 });
